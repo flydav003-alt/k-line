@@ -1234,6 +1234,8 @@ body.sub-collapsed .sub-charts{display:none;}
             <button class="dw-btn" id="dwMagnet" onclick="DL.toggleMagnet()" title="磁鐵：吸附到最近K棒的開高低收"><svg viewBox="0 0 24 24"><path d="M6 3v8a6 6 0 0 0 12 0V3h-4v8a2 2 0 0 1-4 0V3z"/><path d="M6 7h4M14 7h4"/></svg></button>
             <button class="dw-btn" id="dwVis" onclick="DL.toggleVis()" title="顯示／隱藏全部繪圖"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
             <button class="dw-btn" id="dwPaste" onclick="DL.paste()" title="貼上已複製的圖形（Ctrl+V；可貼到別的代號，滑鼠在圖上時貼在游標位置）" disabled><svg viewBox="0 0 24 24"><rect x="6" y="5" width="12" height="16" rx="2"/><path d="M9 5V3.5h6V5M9 11h6M9 15h6"/></svg></button>
+            <button class="dw-btn" id="dwUndo" onclick="DL.undo()" title="復原（Ctrl+Z）" disabled><svg viewBox="0 0 24 24"><path d="M9 7L4 12l5 5M4 12h11a5 5 0 0 1 0 10h-3"/></svg></button>
+            <button class="dw-btn" id="dwRedo" onclick="DL.redo()" title="重做（Ctrl+Shift+Z／Ctrl+Y）" disabled><svg viewBox="0 0 24 24"><path d="M15 7l5 5-5 5M20 12H9a5 5 0 0 0 0 10h3"/></svg></button>
             <button class="dw-btn" onclick="DL.clearAll()" title="刪除這檔的全部繪圖"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg></button>
           </div>
         </div>
@@ -1291,6 +1293,7 @@ body.sub-collapsed .sub-charts{display:none;}
       <div class="rp-tabs" id="rpTabs">
         <button class="rp-tab on" data-tab="watch" onclick="setRpTab('watch')">自選<span id="wlTabBadge" class="rp-badge" style="display:none"></span></button>
         <button class="rp-tab" data-tab="detail" onclick="setRpTab('detail')">個股摘要</button>
+        <button class="rp-tab" data-tab="alerts" onclick="setRpTab('alerts')">提醒<span id="alTabBadge" class="rp-badge" style="display:none"></span></button>
       </div>
       <div class="rp-pane on" id="rpWatch">
         <div class="wl-head">
@@ -1305,6 +1308,7 @@ body.sub-collapsed .sub-charts{display:none;}
           <div id="recentItems" style="display:flex;gap:5px;flex-wrap:wrap;"></div>
         </div>
       </div>
+      <div class="rp-pane" id="rpAlerts"></div>
       <div class="rp-pane" id="rpDetail">
       <!-- 避開標記（空方型態＋外資／投信連賣） -->
       <div id="avoidBanner" style="display:none"></div>
@@ -6506,11 +6510,11 @@ const DL = (() => {
   const LS_PREFIX = 'kline_dw:';
   const LS_MAGNET = 'kline_dw_magnet', LS_VIS = 'kline_dw_vis', LS_COLORS = 'kline_dw_colors';
   const PALETTE = ['#d9a021', '#4a9eff', '#29c5c5', '#ff6b9d', '#a78bfa', '#8a9bb8'];
-  const DEF_COLOR = { hline: '#d9a021', trend: '#4a9eff', fib: '#a78bfa', prange: '#29c5c5', drange: '#ff6b9d', rect: '#fb923c', text: '#d9a021', channel: '#4a9eff', long: '#8a9bb8', short: '#8a9bb8' };
-  const TYPE_NAME = { hline: '水平線', trend: '趨勢線', fib: '費波那契', prange: '價格範圍', drange: '日期範圍', rect: '矩形區塊', text: '文字註記', channel: '平行通道', long: '多單部位', short: '空單部位' };
+  const DEF_COLOR = { hline: '#d9a021', trend: '#4a9eff', fib: '#a78bfa', prange: '#29c5c5', drange: '#ff6b9d', rect: '#fb923c', text: '#d9a021', channel: '#4a9eff', long: '#8a9bb8', short: '#8a9bb8', meas: '#4a9eff', vprof: '#a78bfa' };
+  const TYPE_NAME = { hline: '水平線', trend: '趨勢線', fib: '費波那契', prange: '價格範圍', drange: '日期範圍', rect: '矩形區塊', text: '文字註記', channel: '平行通道', long: '多單部位', short: '空單部位', meas: '量測', vprof: '成交量分佈' };
   const POS_UP = '#ff4d6d', POS_DN = '#00c896';   // 部位工具：獲利區＝紅（台股漲色）、虧損區＝綠
   const FIB = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-  const NEED = { hline: 1, trend: 2, fib: 2, prange: 2, drange: 2, rect: 2, text: 1, channel: 3, long: 3, short: 3 };
+  const NEED = { hline: 1, trend: 2, fib: 2, prange: 2, drange: 2, rect: 2, text: 1, channel: 3, long: 3, short: 3, meas: 2, vprof: 2 };
   const DAY = 86400000;
   const FONT = '11px "IBM Plex Mono","Noto Sans TC",monospace';
 
@@ -6532,14 +6536,30 @@ const DL = (() => {
   function parseList(raw) {
     try { const a = JSON.parse(raw); return Array.isArray(a) ? a.filter(validItem) : []; } catch { return []; }
   }
+  // 復原／重做：每次 save() 記一份快照（每檔代號各自獨立，最多 100 步）
+  const H = { a: [], i: -1 };
+  const hSnap = () => JSON.stringify(S.items.filter(i => !i.tmp));
+  const hReset = () => { H.a = [hSnap()]; H.i = 0; };
+  function hPush() {
+    const t = hSnap(); if (H.a[H.i] === t) return;
+    H.a = H.a.slice(0, H.i + 1); H.a.push(t); if (H.a.length > 100) H.a.shift(); H.i = H.a.length - 1;
+  }
   function load(sym) {
     S.sym = sym; S.sel = null; S.op = null;
     S.items = sym ? parseList(lsGet(LS_PREFIX + sym, '[]')) : [];
+    hReset();
   }
-  function save() {
+  function persist() {
     if (!S.sym) return;
     const list = S.items.filter(i => !i.tmp);
     if (list.length) lsSet(LS_PREFIX + S.sym, JSON.stringify(list)); else lsDel(LS_PREFIX + S.sym);
+  }
+  function save() { persist(); hPush(); }
+  function hGo(k) {
+    const j = H.i + k; if (j < 0 || j >= H.a.length) return false;
+    if (S.op && S.op.kind === 'create') cancelCreate();
+    H.i = j; S.items = parseList(H.a[j]); S.sel = null; S.op = null;
+    persist(); refreshUI(); req(); return true;
   }
   S.magnet = lsGet(LS_MAGNET, '1') !== '0';
   S.visible = lsGet(LS_VIS, '1') !== '0';
@@ -6680,7 +6700,45 @@ const DL = (() => {
     ctx.stroke();
   }
   // ── 新工具：矩形區塊／文字註記／平行通道／多空部位 ──
-  const NEWT = { rect: 1, text: 1, channel: 1, long: 1, short: 1 };
+  const NEWT = { rect: 1, text: 1, channel: 1, long: 1, short: 1, meas: 1, vprof: 1 };
+  // 區間內的K棒（兩端點之間，含端點；超出資料範圍的部分略過）
+  function rangeBars(it) {
+    let l0 = Math.round(pL(it.p[0])), l1 = Math.round(pL(it.p[1])); if (l0 > l1) [l0, l1] = [l1, l0];
+    l0 = Math.max(0, l0); l1 = Math.min(S.data.length - 1, l1);
+    return l1 < l0 ? [] : S.data.slice(l0, l1 + 1);
+  }
+  function rangeStat(bars) {
+    if (!bars.length) return null;
+    let hi = -Infinity, lo = Infinity, vol = 0, peak = -Infinity, dd = 0;
+    bars.forEach(b => { hi = Math.max(hi, b.max); lo = Math.min(lo, b.min); vol += (+b.Trading_Volume || 0); peak = Math.max(peak, b.max); if (peak > 0) dd = Math.max(dd, (peak - b.min) / peak); });
+    return { hi, lo, vol, avg: vol / bars.length, dd };
+  }
+  const dTxt = p => kCrossFmt(p.t != null ? p.t : p.d).replace(/（.）/, '');
+  let _atrKey = '', _atrVal = 0;
+  function lastAtr() {
+    const k = S.data.length + ':' + (S.data.length ? S.data[S.data.length - 1].close : 0);
+    if (k !== _atrKey) { _atrKey = k; try { const a = calcATR(S.data, 14); _atrVal = a[a.length - 1] || 0; } catch { _atrVal = 0; } }
+    return _atrVal;
+  }
+  // 固定範圍成交量分佈：價格切成等高的列，每根K棒的量平均分攤到它高低區間覆蓋的列；紅＝收≥開，綠＝收＜開（台股慣例）
+  function volProfile(bars, lo, hi, rows) {
+    const step = (hi - lo) / rows || 1, up = new Array(rows).fill(0), dn = new Array(rows).fill(0);
+    bars.forEach(b => {
+      const v = +b.Trading_Volume || 0; if (!v) return;
+      let i0 = Math.floor((b.min - lo) / step), i1 = Math.floor((b.max - lo) / step);
+      i0 = Math.max(0, Math.min(rows - 1, i0)); i1 = Math.max(0, Math.min(rows - 1, i1));
+      const share = v / (i1 - i0 + 1), arr = b.close >= b.open ? up : dn;
+      for (let i = i0; i <= i1; i++) arr[i] += share;
+    });
+    const tot = up.map((u, i) => u + dn[i]), sum = tot.reduce((x, y) => x + y, 0);
+    let poc = 0; tot.forEach((t, i) => { if (t > tot[poc]) poc = i; });
+    let a = poc, z = poc, acc = tot[poc];
+    while (sum > 0 && acc < sum * 0.7 && (a > 0 || z < rows - 1)) {
+      const l = a > 0 ? tot[a - 1] : -1, r = z < rows - 1 ? tot[z + 1] : -1;
+      if (l >= r) { a--; acc += tot[a]; } else { z++; acc += tot[z]; }
+    }
+    return { step, up, dn, tot, poc, va0: a, va1: z, max: tot[poc], sum };
+  }
   const isPos = t => t === 'long' || t === 'short';
   const _mc = document.createElement('canvas').getContext('2d');
   const txtPx = it => 12 + ((it.w || 1) - 1) * 3;
@@ -6729,6 +6787,43 @@ const DL = (() => {
       ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(ex, ey); ctx.moveTo(a.x, a.y + off); ctx.lineTo(ex, ey + off); ctx.stroke();
       ctx.strokeStyle = rgba(c, 0.55); ctx.lineWidth = 1; ctx.setLineDash([5, 4]);
       ctx.beginPath(); ctx.moveTo(a.x, a.y + off / 2); ctx.lineTo(ex, ey + off / 2); ctx.stroke(); ctx.setLineDash([]);
+    } else if (it.type === 'meas') {
+      const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+      const upDir = it.p[1].v >= it.p[0].v, tc = upDir ? POS_UP : POS_DN;
+      ctx.fillStyle = rgba(tc, 0.12); ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+      ctx.strokeStyle = rgba(tc, 0.75); ctx.lineWidth = 1; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+      ctx.strokeStyle = tc; ctx.lineWidth = lw; arrow(ctx, (x0 + x1) / 2, a.y, (x0 + x1) / 2, b.y);
+      arrow(ctx, a.x <= b.x ? x0 : x1, (y0 + y1) / 2, a.x <= b.x ? x1 : x0, (y0 + y1) / 2);
+      const dv = it.p[1].v - it.p[0].v, st = rangeStat(rangeBars(it));
+      const L = [`${fmtSg(dv)} (${fmtPct(dv, it.p[0].v)})　起 ${fmtPx(it.p[0].v)} → 終 ${fmtPx(it.p[1].v)}`,
+        `${dTxt(it.p[0])} → ${dTxt(it.p[1])}`, `${barsBetween(it)} 根K棒 · ${spanText(it)}`];
+      if (st) L.push(`區間 高 ${fmtPx(st.hi)} 低 ${fmtPx(st.lo)} · 最大回撤 ${(st.dd * 100).toFixed(2)}%`, `均量 ${fmtBigNum(st.avg)} · 總量 ${fmtBigNum(st.vol)}`);
+      label(ctx, L, (x0 + x1) / 2 - 90, y0 - L.length * 15 - 12 > 2 ? y0 - L.length * 15 - 12 : y1 + 6, tc, W, H);
+    } else if (it.type === 'vprof') {
+      const bars = rangeBars(it), st = rangeStat(bars), x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x);
+      if (!st) { ctx.strokeStyle = c; ctx.strokeRect(x0, 0, x1 - x0, H); return; }
+      const yT = yOf(st.hi), yB = yOf(st.lo);
+      if (isNaN(yT) || isNaN(yB)) return;
+      ctx.fillStyle = rgba(c, 0.07); ctx.fillRect(x0, yT, x1 - x0, yB - yT);
+      ctx.strokeStyle = rgba(c, 0.6); ctx.lineWidth = 1; ctx.strokeRect(x0, yT, x1 - x0, yB - yT);
+      const rows = Math.max(8, Math.min(80, Math.round((yB - yT) / 7)));
+      const vp = volProfile(bars, st.lo, st.hi, rows), maxW = (x1 - x0) * 0.9;
+      if (vp.max > 0) for (let i = 0; i < rows; i++) {
+        if (!vp.tot[i]) continue;
+        const yA = yOf(st.lo + vp.step * (i + 1)), yBt = yOf(st.lo + vp.step * i), hh = Math.max(1, Math.abs(yBt - yA) - 1), top = Math.min(yA, yBt);
+        const inVA = i >= vp.va0 && i <= vp.va1, k = inVA ? 0.6 : 0.28, wu = vp.up[i] / vp.max * maxW, wd = vp.dn[i] / vp.max * maxW;
+        ctx.fillStyle = rgba(POS_UP, k); ctx.fillRect(x0, top, wu, hh);
+        ctx.fillStyle = rgba(POS_DN, k); ctx.fillRect(x0 + wu, top, wd, hh);
+      }
+      const yp = yOf(st.lo + vp.step * (vp.poc + 0.5)), yH = yOf(st.lo + vp.step * (vp.va1 + 1)), yL = yOf(st.lo + vp.step * vp.va0);
+      ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = '#f5c542'; ctx.beginPath(); ctx.moveTo(x0, yp); ctx.lineTo(x1, yp); ctx.stroke();
+      ctx.strokeStyle = rgba(c, 0.8); ctx.beginPath(); ctx.moveTo(x0, yH); ctx.lineTo(x1, yH); ctx.moveTo(x0, yL); ctx.lineTo(x1, yL); ctx.stroke(); ctx.setLineDash([]);
+      const poc = st.lo + vp.step * (vp.poc + 0.5), vah = st.lo + vp.step * (vp.va1 + 1), val = st.lo + vp.step * vp.va0;
+      ctx.font = FONT; ctx.textAlign = 'right'; ctx.textBaseline = 'bottom'; ctx.fillStyle = '#f5c542'; ctx.fillText(`POC ${fmtPx(poc)}`, x1 - 4, yp - 2);
+      ctx.fillStyle = c; ctx.fillText(`VAH ${fmtPx(vah)}`, x1 - 4, yH - 2); ctx.fillText(`VAL ${fmtPx(val)}`, x1 - 4, yL - 2);
+      const L = [`成交量分佈（${bars.length} 根K棒）`, `POC ${fmtPx(poc)} · 價值區 ${fmtPx(val)}~${fmtPx(vah)}`, `區間 ${fmtPx(st.lo)}~${fmtPx(st.hi)} · 總量 ${fmtBigNum(st.vol)}`];
+      label(ctx, L, x0, yT - L.length * 15 - 10 > 2 ? yT - L.length * 15 - 10 : yB + 6, c, W, H);
     } else if (isPos(it.type)) {
       const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), ye = a.y, yt = b.y, ys = d.y;
       const E = it.p[0].v, T = it.p[1].v, SL = it.p[2].v;
@@ -6743,7 +6838,9 @@ const DL = (() => {
       tag(`目標 ${fmtPx(T)} (${fmtPct(T - E, E)})`, yt, yt < ye, POS_UP);
       tag(`停損 ${fmtPx(SL)} (${fmtPct(SL - E, E)})`, ys, ys < ye, POS_DN);
       const risk = Math.abs(E - SL), rr = risk > 0 ? Math.abs(T - E) / risk : 0;
-      label(ctx, [`${it.type === 'long' ? '多' : '空'}單  風報比 1 : ${rr.toFixed(2)}`, `進場 ${fmtPx(E)}`], x1 + 8, ye - 18, c, W, H);
+      const at = lastAtr(), PL = [`${it.type === 'long' ? '多' : '空'}單  風報比 1 : ${rr.toFixed(2)}`, `進場 ${fmtPx(E)}`];
+      if (at > 0) PL.push(`停損 ${(risk / at).toFixed(1)}×ATR · 目標 ${(Math.abs(T - E) / at).toFixed(1)}×ATR`);
+      label(ctx, PL, x1 + 8, ye - 18, c, W, H);
     }
   }
   function drawItem(ctx, it, W, H) {
@@ -6756,6 +6853,13 @@ const DL = (() => {
       const y = Math.round(P[0].y) + 0.5;
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
       if (sel) [0.2, 0.5, 0.8].forEach(k => { ctx.fillStyle = cssv('--s1'); ctx.fillRect(W * k - 4, y - 4, 8, 8); ctx.strokeRect(W * k - 4, y - 4, 8, 8); });
+      if (it.al) {
+        const tx = it.al.on ? (it.al.s < 0 ? '🔔 漲到提醒' : '🔔 跌到提醒') : '✓ 已觸發 ' + new Date(it.al.t).toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit' });
+        ctx.font = 'bold 11px "Noto Sans TC",sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+        const tw = ctx.measureText(tx).width + 12, bx = W - tw - 4, by = y - 21;
+        ctx.fillStyle = it.al.on ? c : rgba(c, 0.55); ctx.fillRect(bx, by, tw, 18);
+        ctx.fillStyle = '#080c14'; ctx.fillText(tx, W - 10, by + 10);
+      }
       return;
     }
     if (NEWT[it.type]) { drawNew(ctx, it, P, W, H, c, lw); if (sel) P.forEach(p => handle(ctx, p.x, p.y, c)); return; }
@@ -6832,10 +6936,10 @@ const DL = (() => {
         const out = [];
         S.items.forEach(i => {
           if (!inGrp(i)) return;
-          const pts = i.type === 'hline' ? [i.p[0]] : i.type === 'prange' ? [i.p[0], i.p[1]] : [];
+          const pts = i.type === 'hline' ? [i.p[0]] : (i.type === 'prange' || i.type === 'meas') ? [i.p[0], i.p[1]] : [];
           pts.forEach(p => out.push({
             coordinate: () => { const y = yOf(p.v); return isNaN(y) ? -1000 : y; },
-            text: () => fmtPx(p.v),
+            text: () => (i.al && i.al.on ? '🔔 ' : '') + fmtPx(p.v),
             textColor: () => '#080c14',
             backColor: () => i.c || DEF_COLOR[i.type] || DEF_COLOR.hline,
             visible: () => !isNaN(yOf(p.v)),
@@ -6848,7 +6952,7 @@ const DL = (() => {
         if (!S.visible) return [];
         const out = [];
         S.items.forEach(i => {
-          if (i.type !== 'drange' || !inGrp(i)) return;
+          if ((i.type !== 'drange' && i.type !== 'meas') || !inGrp(i)) return;
           i.p.slice(0, 2).forEach(p => out.push({
             coordinate: () => { const x = xOf(pL(p)); return isNaN(x) ? -1000 : x; },
             text: () => kCrossFmt(p.t != null ? p.t : p.d),
@@ -6896,7 +7000,12 @@ const DL = (() => {
       if (x < xl || x > xr) return false;
       return FIB.some(r => { const ly = yOf(it.p[1].v + (it.p[0].v - it.p[1].v) * r); return !isNaN(ly) && Math.abs(y - ly) <= tol; });
     }
-    if (it.type === 'prange') {
+    if (it.type === 'vprof') {
+      const st = rangeStat(rangeBars(it)); if (!st) return false;
+      const yT = yOf(st.hi), yB = yOf(st.lo);
+      return x >= Math.min(a.x, b.x) - tol && x <= Math.max(a.x, b.x) + tol && y >= Math.min(yT, yB) - tol && y <= Math.max(yT, yB) + tol;
+    }
+    if (it.type === 'prange' || it.type === 'meas') {
       return x >= Math.min(a.x, b.x) - tol && x <= Math.max(a.x, b.x) + tol && y >= Math.min(a.y, b.y) - tol && y <= Math.max(a.y, b.y) + tol;
     }
     if (it.type === 'drange') {
@@ -7088,6 +7197,11 @@ const DL = (() => {
     document.addEventListener('keydown', e => {
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement && document.activeElement.tagName)) return;
       if ((e.key === 'Delete' || e.key === 'Backspace') && S.sel) { e.preventDefault(); removeSel(); return; }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && S.chart) {
+        const k = (e.key || '').toLowerCase();
+        if (k === 'z') { e.preventDefault(); hGo(e.shiftKey ? 1 : -1); return; }
+        if (k === 'y' && !e.shiftKey) { e.preventDefault(); hGo(1); return; }
+      }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
         const k = (e.key || '').toLowerCase();
         if (k === 'c' && S.sel && !hasTextSel()) { if (copySel()) e.preventDefault(); }
@@ -7106,10 +7220,11 @@ const DL = (() => {
     box.innerHTML =
       `<span class="dw-pn">${TYPE_NAME[it.type]}</span>` +
       (isPos(it.type) ? [] : PALETTE).map(x => `<button class="dw-sw${x.toLowerCase() === c.toLowerCase() ? ' on' : ''}" style="background:${x}" onclick="DL.setColor('${x}')" title="顏色"></button>`).join('') +
-      (it.type === 'drange' || it.type === 'prange' || isPos(it.type) ? '' : it.type === 'text'
+      (it.type === 'drange' || it.type === 'prange' || it.type === 'meas' || it.type === 'vprof' || isPos(it.type) ? '' : it.type === 'text'
         ? [1, 2, 3].map(w => `<button class="dw-tx${(it.w || 1) === w ? ' on' : ''}" onclick="DL.setWidth(${w})" title="字體大小">${['小', '中', '大'][w - 1]}</button>`).join('')
         : [1, 2, 3].map(w => `<button class="dw-wb${(it.w || 1) === w ? ' on' : ''}" onclick="DL.setWidth(${w})" title="線寬 ${w}"><i style="height:${w}px"></i></button>`).join('')) +
       (['trend', 'fib', 'rect', 'channel'].includes(it.type) ? `<button class="dw-tx${it.ext ? ' on' : ''}" onclick="DL.toggleExt()" title="向右延伸">延伸→</button>` : '') +
+      (it.type === 'hline' ? `<button class="dw-tx${it.al && it.al.on ? ' on' : ''}" onclick="DL.toggleAlert()" title="到價提醒：價格穿越這條線時，跳出通知（需開著頁面；搭配 📡 即時 每15秒檢查）">🔔 到價提醒</button>` : '') +
       (it.type === 'text' ? `<button class="dw-tx" onclick="DL.editText()" title="編輯文字（也可雙擊文字）">✎ 編輯</button>` : '') +
       (isPos(it.type) ? `<span class="dw-pn" style="font-weight:400;color:var(--muted2)">拖曳 3 個點調整進場／目標／停損</span>` : '') +
       `<button class="dw-tx" onclick="DL.duplicate()" title="複製：原地複製並選取（Ctrl+D）。Ctrl+C／Ctrl+V 可貼到別的代號">⧉ 複製</button>` +
@@ -7129,6 +7244,8 @@ const DL = (() => {
     short: '<rect x="5" y="5.5" width="14" height="6"/><rect x="5" y="11.5" width="14" height="9"/><path d="M12 15.5v3M10.5 17l1.5 1.5L13.5 17"/>',
     prange: '<rect x="4" y="5" width="16" height="14" rx="1.5"/><path d="M12 8v8M9.8 10.2L12 8l2.2 2.2M9.8 13.8L12 16l2.2-2.2"/>',
     drange: '<path d="M4 5v14M20 5v14M4 12h16M7 9l-3 3 3 3M17 9l3 3-3 3"/>',
+    meas: '<rect x="4" y="5" width="16" height="14" rx="1.5"/><path d="M4 12h16M12 5v14M7 9l-3 3 3 3M17 9l3 3-3 3"/>',
+    vprof: '<path d="M4 5v14M4 6h7M4 9h12M4 12h9M4 15h15M4 18h6"/>',
   };
   const TOOL_INFO = {
     trend: ['趨勢線', '點兩下，或按住拖曳'], channel: ['平行通道', '兩點定方向，第三點定寬度'],
@@ -7136,11 +7253,13 @@ const DL = (() => {
     rect: ['矩形區塊（支撐壓力區）', '拖曳或點兩下；可「延伸→」到右側'], text: ['文字註記', '點一下，輸入文字（雙擊可編輯）'],
     long: ['多單部位（風報比）', '點進場價，再點目標價；停損預設為反向一半，可拖曳調整'], short: ['空單部位（風報比）', '點進場價，再點目標價；停損預設為反向一半，可拖曳調整'],
     prange: ['價格範圍', '價差、%、K棒數'], drange: ['日期範圍', 'K棒數、天數'],
+    meas: ['量測（價＋時間）', '價差%、起終價、起終日期、K棒數、區間高低、最大回撤、均量；點兩下或拖曳'],
+    vprof: ['固定範圍成交量分佈', '拉出起訖日期：顯示該區間的成本分佈、POC、價值區（70%）；終點拉到最後一根就等於「錨定」'],
   };
   const GROUPS = [
     { id: 'g1', name: '線與斐波那契', tools: ['trend', 'channel', 'hline', 'fib'] },
     { id: 'g2', name: '區塊與註記', tools: ['rect', 'text'] },
-    { id: 'g3', name: '預測與測量', tools: ['long', 'short', 'prange', 'drange'] },
+    { id: 'g3', name: '預測與測量', tools: ['long', 'short', 'meas', 'vprof', 'prange', 'drange'] },
   ];
   const LS_GRP = 'kline_dw_grp';
   let grpSel = {}; try { grpSel = JSON.parse(lsGet(LS_GRP, '{}')) || {}; } catch { grpSel = {}; }
@@ -7179,8 +7298,114 @@ const DL = (() => {
     $('dwMagnet') && $('dwMagnet').classList.toggle('on', S.magnet);
     $('dwVis') && $('dwVis').classList.toggle('on', !S.visible);
     if ($('dwPaste')) $('dwPaste').disabled = !readClip();
+    if ($('dwUndo')) $('dwUndo').disabled = H.i <= 0;
+    if ($('dwRedo')) $('dwRedo').disabled = H.i >= H.a.length - 1;
     const el = $('klineChart'); if (el) el.classList.toggle('dw-tool', S.tool !== 'cursor');
     renderProps();
+  }
+
+  // ── 到價提醒（水平線）：頁面開著、資料更新時（含 📡 即時）檢查收盤／現價是否穿越 ──
+  let _ttl = null, _flash = null;
+  function toast(msg) {
+    let t = $('dwToast');
+    if (!t) { t = document.createElement('div'); t.id = 'dwToast'; t.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:99999;background:#d9a021;color:#080c14;padding:10px 18px;border-radius:8px;font:600 14px "Noto Sans TC",sans-serif;box-shadow:0 4px 18px rgba(0,0,0,.45);cursor:pointer;max-width:90vw'; t.onclick = () => { t.style.display = 'none'; }; document.body.appendChild(t); }
+    t.textContent = msg; t.style.display = 'block'; clearTimeout(t._h); t._h = setTimeout(() => { t.style.display = 'none'; }, 12000);
+  }
+  function beep() {
+    try { const A = window.AudioContext || window.webkitAudioContext, a = new A(), o = a.createOscillator(), g = a.createGain(); o.connect(g); g.connect(a.destination); o.frequency.value = 880; g.gain.value = 0.15; o.start(); o.stop(a.currentTime + 0.35); } catch {}
+  }
+  function flashTitle(msg) {
+    if (_ttl == null) _ttl = document.title; clearInterval(_flash); let on = false;
+    _flash = setInterval(() => { document.title = (on = !on) ? msg : _ttl; }, 900);
+    const stop = () => { clearInterval(_flash); if (_ttl != null) document.title = _ttl; _ttl = null; window.removeEventListener('focus', stop); };
+    window.addEventListener('focus', stop);
+    if (!document.hidden && document.hasFocus()) setTimeout(stop, 6000);
+  }
+  function notifyAlert(sym, px, v, sd) {
+    let nm = ''; try { nm = nameOf(sym) || ''; } catch {}
+    const msg = `🔔 ${sym} ${nm} 現價 ${fmtPx(px)}，已${sd < 0 ? '漲到' : '跌到'}提醒線 ${fmtPx(v)}`;
+    toast(msg); beep(); flashTitle('🔔 到價 ' + sym);
+    try { if (window.Notification && Notification.permission === 'granted') new Notification('到價提醒', { body: msg }); } catch {}
+  }
+  function fireAlert(it, px) {
+    it.al.on = false; it.al.t = Date.now(); save();
+    notifyAlert(S.sym, px, it.p[0].v, it.al.s); renderAlerts();
+  }
+  // 所有代號的提醒（掃 localStorage；目前這檔用記憶體中的最新狀態）
+  function allAlerts() {
+    const out = [];
+    try {
+      for (let k = 0; k < localStorage.length; k++) {
+        const key = localStorage.key(k); if (!key || !key.startsWith(LS_PREFIX)) continue;
+        const sym = key.slice(LS_PREFIX.length), raw = lsGet(key, '[]');
+        if (sym !== S.sym && raw.indexOf('"al"') < 0) continue;
+        (sym === S.sym ? S.items : parseList(raw)).forEach(it => { if (it.type === 'hline' && it.al) out.push({ sym, it }); });
+      }
+    } catch {}
+    return out;
+  }
+  function priceOf(sym) {
+    if (sym === S.sym && S.data.length) return S.data[S.data.length - 1].close;
+    try { const q = wlQuotes[sym]; return q && q.price > 0 ? q.price : NaN; } catch { return NaN; }
+  }
+  function mutAlert(sym, id, fn) {
+    if (sym === S.sym) { const it = S.items.find(i => i.id === id); if (it) { fn(it); save(); renderProps(); req(); } return; }
+    const list = parseList(lsGet(LS_PREFIX + sym, '[]')), it = list.find(i => i.id === id); if (!it) return;
+    fn(it); lsSet(LS_PREFIX + sym, JSON.stringify(list));
+  }
+  // 其他代號的提醒：用自選報價（wlQuotes）檢查；只有自選內的股票有報價
+  function checkOthers() {
+    try {
+      if (rp.on) return;
+      allAlerts().forEach(({ sym, it }) => {
+        if (sym === S.sym || !it.al.on) return;
+        const px = priceOf(sym); if (!(px > 0)) return;
+        const v = it.p[0].v;
+        if ((it.al.s < 0 && px >= v) || (it.al.s > 0 && px <= v)) {
+          mutAlert(sym, it.id, x => { x.al.on = false; x.al.t = Date.now(); });
+          notifyAlert(sym, px, v, it.al.s);
+        }
+      });
+      renderAlerts();
+    } catch {}
+  }
+  function renderAlerts() {
+    try {
+      const list = allAlerts(), act = list.filter(x => x.it.al.on).length, bd = $('alTabBadge');
+      if (bd) { bd.textContent = act; bd.style.display = act ? '' : 'none'; }
+      const box = $('rpAlerts'); if (!box || !box.classList.contains('on')) return;
+      list.sort((a, b) => (b.it.al.on - a.it.al.on) || a.sym.localeCompare(b.sym));
+      const perm = window.Notification ? Notification.permission : 'denied';
+      let h = `<div style="padding:10px 12px;font-size:.72rem;color:var(--muted);line-height:1.6">在圖上選取水平線 → 按「🔔 到價提醒」即可新增。頁面需開著才會檢查；目前這檔看圖表價格（盤中請按 📡 即時），其他檔看自選報價（需在自選清單內）。</div>`;
+      if (perm !== 'granted') h += `<div style="padding:0 12px 8px"><button class="wl-add-btn" onclick="DL.alPerm()">允許瀏覽器通知</button></div>`;
+      if (!list.length) h += `<div style="padding:14px 12px;font-size:.78rem;color:var(--muted);font-style:italic">（還沒有任何提醒）</div>`;
+      list.forEach(({ sym, it }) => {
+        const px = priceOf(sym), v = it.p[0].v, on = it.al.on;
+        let nm = ''; try { nm = nameOf(sym) || ''; } catch {}
+        const st = on ? `<span style="color:var(--gold)">等待中</span>` : `<span style="color:var(--muted2)">✓ 已觸發 ${new Date(it.al.t).toLocaleString('zh-TW', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>`;
+        const dist = on && px > 0 ? `　距離 ${((v - px) / px * 100 >= 0 ? '+' : '') + ((v - px) / px * 100).toFixed(2)}%` : '';
+        h += `<div style="padding:9px 12px;border-top:1px solid var(--border2);font-size:.78rem">` +
+          `<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><b style="cursor:pointer" onclick="DL.alGo('${sym}')">${sym} ${nm}</b><span>${it.al.s < 0 ? '漲到' : '跌到'} <b>${fmtPx(v)}</b></span>${st}</div>` +
+          `<div style="margin-top:4px;color:var(--muted);font-size:.7rem">現價 ${px > 0 ? fmtPx(px) : '—（無報價）'}${dist}</div>` +
+          `<div style="margin-top:6px;display:flex;gap:6px"><button class="wl-add-btn" onclick="DL.alGo('${sym}')">前往</button>` +
+          (on ? '' : `<button class="wl-add-btn" onclick="DL.alRearm('${sym}','${it.id}')">重設</button>`) +
+          `<button class="wl-add-btn" onclick="DL.alDel('${sym}','${it.id}')">刪除提醒</button></div></div>`;
+      });
+      box.innerHTML = h;
+    } catch {}
+  }
+  setInterval(() => { checkOthers(); }, 15000);
+  function checkAlerts() {
+    try {
+      if (!S.items.length || !S.data.length) return;
+      if (rp.on || (document.getElementById('dateTo') || {}).value) return;   // 回放／回測模式不觸發
+      const px = S.data[S.data.length - 1].close; if (!Number.isFinite(px)) return;
+      S.items.forEach(it => {
+        if (it.type !== 'hline' || !it.al || !it.al.on) return;
+        const v = it.p[0].v;
+        if ((it.al.s < 0 && px >= v) || (it.al.s > 0 && px <= v)) fireAlert(it, px);
+      });
+    } catch {}
   }
 
   // ── 對外 ──
@@ -7200,7 +7425,7 @@ const DL = (() => {
     S.prim = makePrim();
     series.attachPrimitive(S.prim);
     if (!$('dwGroups').firstChild) buildBar();
-    bind(); refreshUI();
+    bind(); refreshUI(); checkAlerts(); renderAlerts();
   }
   buildBar(); refreshUI();
   const api = {
@@ -7220,7 +7445,26 @@ const DL = (() => {
       if (!confirm(`刪除 ${S.sym || '這檔'} 的全部 ${S.items.length} 個繪圖（含日線與小時線）？`)) return;
       S.items = []; S.sel = null; S.op = null; save(); refreshUI(); req();
     },
+    renderAlerts,
+    alGo(sym) { try { loadFromWatchlist(sym); } catch {} },
+    alPerm() { try { Notification.requestPermission().then(renderAlerts); } catch {} },
+    alDel(sym, id) { mutAlert(sym, id, it => { delete it.al; }); renderAlerts(); },
+    alRearm(sym, id) {
+      const px = priceOf(sym); if (!(px > 0)) { alert('目前沒有這檔的報價，無法重設（請先前往該檔或加入自選）'); return; }
+      mutAlert(sym, id, it => { it.al = { on: true, s: px < it.p[0].v ? -1 : 1 }; }); renderAlerts();
+    },
+    toggleAlert() {
+      const it = S.items.find(i => i.id === S.sel && i.type === 'hline'); if (!it) return;
+      if (it.al && it.al.on) { it.al.on = false; delete it.al; save(); renderProps(); req(); renderAlerts(); return; }
+      const px = S.data.length ? S.data[S.data.length - 1].close : NaN;
+      if (!Number.isFinite(px)) return;
+      it.al = { on: true, s: px < it.p[0].v ? -1 : 1 };
+      try { if (window.Notification && Notification.permission === 'default') Notification.requestPermission(); } catch {}
+      toast(`已設定：${S.sym} ${it.al.s < 0 ? '漲到' : '跌到'} ${fmtPx(it.p[0].v)} 時提醒（頁面需開著；盤中請按 📡 即時）`);
+      save(); renderProps(); req(); renderAlerts();
+    },
     removeSel,
+    undo() { return hGo(-1); }, redo() { return hGo(1); },
     duplicate, copy: copySel,
     paste() { pasteItem(readClip(), false); },
     setColor(c) {
@@ -7756,10 +8000,12 @@ window.__onTheme = function () {
 //  右側欄 tab、⋯選單
 // ═══════════════════════════════════════
 function setRpTab(t) {
-  if (t !== 'watch' && t !== 'detail') t = 'watch';
+  if (t !== 'watch' && t !== 'detail' && t !== 'alerts') t = 'watch';
   document.querySelectorAll('.rp-tab').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   document.getElementById('rpWatch').classList.toggle('on', t === 'watch');
   document.getElementById('rpDetail').classList.toggle('on', t === 'detail');
+  document.getElementById('rpAlerts').classList.toggle('on', t === 'alerts');
+  if (t === 'alerts') { try { DL.renderAlerts(); } catch {} }
   try { localStorage.setItem('kline_rp_tab', t); } catch {}
 }
 try { setRpTab(localStorage.getItem('kline_rp_tab') || 'watch'); } catch { setRpTab('watch'); }
