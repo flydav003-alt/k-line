@@ -6792,7 +6792,7 @@ const DL = (() => {
       ctx.strokeStyle = rgba(c, 0.7); ctx.lineWidth = 1; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
       ctx.strokeStyle = c; ctx.lineWidth = lw; arrow(ctx, (x0 + x1) / 2, a.y, (x0 + x1) / 2, b.y);
       const dv = it.p[1].v - it.p[0].v;
-      label(ctx, [`${fmtSg(dv)} (${fmtPct(dv, it.p[0].v)})`, `${barsBetween(it)} 根K棒`], (x0 + x1) / 2 - 50, b.y < a.y ? y0 - 40 : y1 + 6, c, W, H);
+      label(ctx, [`起 ${fmtPx(it.p[0].v)}　終 ${fmtPx(it.p[1].v)}`, `${fmtSg(dv)} (${fmtPct(dv, it.p[0].v)})`, `${barsBetween(it)} 根K棒`], (x0 + x1) / 2 - 60, b.y < a.y ? y0 - 56 : y1 + 6, c, W, H);
     } else if (it.type === 'drange') {
       const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), ym = (a.y + b.y) / 2;
       ctx.fillStyle = rgba(c, 0.07); ctx.fillRect(x0, 0, x1 - x0, H);
@@ -6800,7 +6800,8 @@ const DL = (() => {
       ctx.beginPath(); ctx.moveTo(x0, 0); ctx.lineTo(x0, H); ctx.moveTo(x1, 0); ctx.lineTo(x1, H); ctx.stroke(); ctx.setLineDash([]);
       ctx.strokeStyle = c; ctx.lineWidth = lw; arrow(ctx, a.x <= b.x ? x0 : x1, ym, a.x <= b.x ? x1 : x0, ym);
       const dv = it.p[1].v - it.p[0].v;
-      label(ctx, [`${barsBetween(it)} 根K棒 · ${spanText(it)}`, `${fmtSg(dv)} (${fmtPct(dv, it.p[0].v)})`], (x0 + x1) / 2 - 55, ym - 42, c, W, H);
+      const dTxt = p => kCrossFmt(p.t != null ? p.t : p.d).replace(/（.）/, '');
+      label(ctx, [`起 ${dTxt(it.p[0])}`, `終 ${dTxt(it.p[1])}`, `${barsBetween(it)} 根K棒 · ${spanText(it)}`, `${fmtSg(dv)} (${fmtPct(dv, it.p[0].v)})`], (x0 + x1) / 2 - 60, ym - 60, c, W, H);
     }
     if (sel) P.forEach(p => handle(ctx, p.x, p.y, c));
   }
@@ -6826,14 +6827,39 @@ const DL = (() => {
       detached() { S.req = null; },
       updateAllViews() {},
       paneViews: () => [view],
-      priceAxisViews: () => !S.visible ? [] : S.items.filter(i => i.type === 'hline').map(i => ({
-        coordinate: () => { const y = yOf(i.p[0].v); return isNaN(y) ? -1000 : y; },
-        text: () => fmtPx(i.p[0].v),
-        textColor: () => '#080c14',
-        backColor: () => i.c || DEF_COLOR.hline,
-        visible: () => !isNaN(yOf(i.p[0].v)),
-        tickVisible: () => true,
-      })),
+      priceAxisViews: () => {
+        if (!S.visible) return [];
+        const out = [];
+        S.items.forEach(i => {
+          if (!inGrp(i)) return;
+          const pts = i.type === 'hline' ? [i.p[0]] : i.type === 'prange' ? [i.p[0], i.p[1]] : [];
+          pts.forEach(p => out.push({
+            coordinate: () => { const y = yOf(p.v); return isNaN(y) ? -1000 : y; },
+            text: () => fmtPx(p.v),
+            textColor: () => '#080c14',
+            backColor: () => i.c || DEF_COLOR[i.type] || DEF_COLOR.hline,
+            visible: () => !isNaN(yOf(p.v)),
+            tickVisible: () => true,
+          }));
+        });
+        return out;
+      },
+      timeAxisViews: () => {
+        if (!S.visible) return [];
+        const out = [];
+        S.items.forEach(i => {
+          if (i.type !== 'drange' || !inGrp(i)) return;
+          i.p.slice(0, 2).forEach(p => out.push({
+            coordinate: () => { const x = xOf(pL(p)); return isNaN(x) ? -1000 : x; },
+            text: () => kCrossFmt(p.t != null ? p.t : p.d),
+            textColor: () => '#080c14',
+            backColor: () => i.c || DEF_COLOR[i.type] || DEF_COLOR.hline,
+            visible: () => !isNaN(xOf(pL(p))),
+            tickVisible: () => true,
+          }));
+        });
+        return out;
+      },
     };
   }
 
