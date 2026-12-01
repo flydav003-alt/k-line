@@ -1026,6 +1026,8 @@ body.sub-collapsed .sub-charts{display:none;}
 @media(min-width:961px){
   .charts-inner{background:linear-gradient(to right,var(--s1) 0,var(--s1) 39px,var(--border) 39px,var(--border) 40px,transparent 40px);}
   .sub-split,.sub-charts{margin-left:40px;}
+  .chart-block .draw-bar{position:absolute;left:0;top:0;z-index:6;height:var(--dwH,100%);}   /* 繪圖列往下延伸到副圖區（高度由 JS 依主圖＋副圖計算） */
+  .chart-block .kline-wrap{margin-left:40px;}
   .scroll-strip{display:none;}   /* 桌機不需要手機用的上下滑動條 */
 }
 
@@ -6854,11 +6856,13 @@ const DL = (() => {
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
       if (sel) [0.2, 0.5, 0.8].forEach(k => { ctx.fillStyle = cssv('--s1'); ctx.fillRect(W * k - 4, y - 4, 8, 8); ctx.strokeRect(W * k - 4, y - 4, 8, 8); });
       if (it.al) {
-        const tx = it.al.on ? (it.al.s < 0 ? '🔔 漲到提醒' : '🔔 跌到提醒') : '✓ 已觸發 ' + new Date(it.al.t).toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit' });
+        const tx = it.al.on ? (it.al.s < 0 ? '🔔 漲到提醒' : '🔔 跌到提醒') : '✓ 已觸發 ' + new Date(it.al.t).toLocaleTimeString('zh-TW', { hour12: false, hour: '2-digit', minute: '2-digit' }), tx2 = fmtPx(it.p[0].v);
         ctx.font = 'bold 11px "Noto Sans TC",sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-        const tw = ctx.measureText(tx).width + 12, bx = W - tw - 4, by = y - 21;
-        ctx.fillStyle = it.al.on ? c : rgba(c, 0.55); ctx.fillRect(bx, by, tw, 18);
-        ctx.fillStyle = '#080c14'; ctx.fillText(tx, W - 10, by + 10);
+        const tw = Math.max(ctx.measureText(tx).width, ctx.measureText(tx2).width) + 12, bx = W - tw - 6, bh = 34;
+        let by = y + 3;   // 放在線的下方（兩行：提醒文字＋價格），避免壓到右側價格軸；現價貼在下方時改放上方
+        try { const cy = yOf(S.data[S.data.length - 1].close); if (!isNaN(cy) && cy > y && cy < y + bh + 6) by = y - bh - 3; } catch {}
+        ctx.fillStyle = it.al.on ? c : rgba(c, 0.55); ctx.fillRect(bx, by, tw, bh);
+        ctx.fillStyle = '#080c14'; ctx.fillText(tx, W - 12, by + 10); ctx.fillText(tx2, W - 12, by + 25);
       }
       return;
     }
@@ -6935,7 +6939,7 @@ const DL = (() => {
         if (!S.visible) return [];
         const out = [];
         S.items.forEach(i => {
-          if (!inGrp(i)) return;
+          if (!inGrp(i) || (i.type === 'hline' && i.al)) return;   // 有提醒的水平線：價格已顯示在提醒標籤內，右側價格軸不重複標
           const pts = i.type === 'hline' ? [i.p[0]] : (i.type === 'prange' || i.type === 'meas') ? [i.p[0], i.p[1]] : [];
           pts.forEach(p => out.push({
             coordinate: () => { const y = yOf(p.v); return isNaN(y) ? -1000 : y; },
@@ -7492,6 +7496,21 @@ const DL = (() => {
     _state: S,
   };
   return api;
+})();
+
+// 桌機：繪圖列高度＝主圖＋分隔列＋副圖（副圖收合時只到主圖），工具多時不用捲動
+(function dwBarHeight() {
+  const cb = document.getElementById('chartBlock'), bar = document.getElementById('drawBar'), sp = document.getElementById('subSplit'), sc = document.getElementById('subCharts');
+  if (!cb || !bar) return;
+  const upd = () => {
+    if (!window.matchMedia('(min-width:961px)').matches) { bar.style.removeProperty('--dwH'); return; }
+    let h = cb.offsetHeight;
+    if (sp && sp.offsetParent) h += sp.offsetHeight;
+    if (sc && sc.offsetParent) h += sc.offsetHeight;
+    bar.style.setProperty('--dwH', h + 'px');
+  };
+  try { const ro = new ResizeObserver(upd); [cb, sp, sc].forEach(e => e && ro.observe(e)); } catch {}
+  window.addEventListener('resize', upd); document.addEventListener('DOMContentLoaded', upd); upd();
 })();
 
 // 左側工具列：通道／型態／回放 的亮燈狀態（原上方 chip 已隱藏），不論從按鈕或快捷鍵觸發都同步
