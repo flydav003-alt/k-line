@@ -1198,7 +1198,7 @@ body.sub-collapsed .sub-charts{display:none;}
         <div class="ma-chip-btn" data-ma="60" style="background:rgba(167,139,250,.15);border-color:#a78bfa;color:#a78bfa;" onclick="toggleMA(60)">MA60</div>
         <div class="ma-chip-btn" data-ma="120" data-off="1" style="background:rgba(52,211,153,.15);border-color:#34d399;color:#34d399;" onclick="toggleMA(120)">MA120</div>
         <div class="ma-chip-btn" data-ma="240" data-off="1" style="background:rgba(251,146,60,.15);border-color:#fb923c;color:#fb923c;" onclick="toggleMA(240)">MA240</div>
-        <div class="ma-chip-btn" id="vwapChip" data-off="0" style="background:rgba(255,200,50,.12);border-color:rgba(255,200,50,.6);color:rgba(255,200,50,.9);margin-left:4px;" onclick="toggleVWAP()" title="VWAP：由目前顯示區間第一根K棒起算的成交量加權均價（點擊開關）">VWAP</div>
+        <div class="ma-chip-btn" id="vwapChip" data-off="1" style="background:rgba(255,200,50,.12);border-color:rgba(255,200,50,.6);color:rgba(255,200,50,.9);margin-left:4px;" onclick="toggleVWAP()" title="VWAP：由目前顯示區間第一根K棒起算的成交量加權均價（點擊開關）">VWAP</div>
         <div class="ma-chip-btn" id="bbChip" data-bb="1" data-off="1" style="background:rgba(41,197,197,.12);border-color:#29c5c5;color:#29c5c5;margin-left:4px;" onclick="toggleBB()" title="布林通道（Bollinger Bands，20日±2σ）">BB</div>
         <div class="ma-chip-btn" id="kdChip" data-kd="1" style="background:rgba(255,159,64,.12);border-color:#ff9f40;color:#ff9f40;margin-left:2px;" onclick="toggleKDline()" title="KD線疊加在RSI圖（K線橘色/D線黃色）">KD</div>
         <div class="ma-chip-btn" id="rsChip" data-off="0" style="background:rgba(34,211,238,.12);border-color:#22d3ee;color:#22d3ee;margin-left:2px;" onclick="toggleRS()" title="相對強弱線：個股÷大盤（台股＝加權、美股＝S&P500），青線＝基準換算到本檔起點同價位，與K線同一價格軸，K線在青線上方＝強於基準（台股＝加權、美股＝S&P500、其他加密幣＝BTC）；指數／匯率／期貨／BTC 不適用">RS</div>
@@ -1708,7 +1708,7 @@ let rsiOSSeries = null;
 let bbUpperSeries = null, bbLowerSeries = null, bbMidSeries = null;
 let kdKSeries = null, kdDSeries = null;
 let bbVisible = false;      // 預設關閉
-let vwapVisible = true;
+let vwapVisible = false;
 let vwapSeries = null;
 let _axLast = null, _axVwap = null;
 let volMode = 'qty', _volSrc = null;   // 台股成交量：qty＝張、amt＝金額（收盤×股數估算）
@@ -2715,7 +2715,7 @@ async function hsRefresh(force) {
       wlSpark[c] = r.spark;
       const q = wlQuotes[c];
       if (!(q && q.src !== 'yahoo' && q.price != null && !q.approx && q.t && Date.now() - q.t < 25000))   // 證交所即時價較新時沿用，只借走勢線
-        wlQuotes[c] = { price: r.price, diff: r.prev ? r.price - r.prev : null, chg: r.prev ? (r.price - r.prev) / r.prev * 100 : null, approx: false, t: Date.now(), src: 'yahoo', live: !!r.t && Date.now() / 1000 - r.t < 1800 };
+        wlQuotes[c] = { price: r.price, diff: r.prev ? r.price - r.prev : null, chg: r.prev ? (r.price - r.prev) / r.prev * 100 : null, approx: false, t: Date.now(), src: 'yahoo', hi: r.hi, lo: r.lo, d: r.d, live: !!r.t && Date.now() / 1000 - r.t < 1800 };
       const w = wlQuotes[c]; hsCache[c] = { price: w.price, diff: w.diff, chg: w.chg, spark: wlSpark[c] };
       hsRender(); } };
     await Promise.all([worker(), worker(), worker()]);
@@ -2804,7 +2804,8 @@ async function fetchYahooQuote(code) {
     const q0 = j.chart.result[0].indicators && j.chart.result[0].indicators.quote && j.chart.result[0].indicators.quote[0];
     const cl = ((q0 && q0.close) || []).filter(v => v != null), st = Math.max(1, Math.ceil(cl.length / 60));
     const spark = cl.filter((_, i) => i % st === 0 || i === cl.length - 1);
-    return { price: m.regularMarketPrice, prev: m.chartPreviousClose != null ? m.chartPreviousClose : m.previousClose, spark, t: m.regularMarketTime };
+    const dd = m.regularMarketTime ? new Date((m.regularMarketTime + (m.gmtoffset != null ? m.gmtoffset : 28800)) * 1000).toISOString().slice(0, 10) : '';
+    return { price: m.regularMarketPrice, prev: m.chartPreviousClose != null ? m.chartPreviousClose : m.previousClose, spark, t: m.regularMarketTime, hi: m.regularMarketDayHigh > 0 ? m.regularMarketDayHigh : null, lo: m.regularMarketDayLow > 0 ? m.regularMarketDayLow : null, d: dd };
   };
   const syms = /^\^|=[XF]$|\.[A-Z]{2}$/.test(code) ? [code] : code === 'TWII' ? ['^TWII'] : isCrypto(code) ? [CRYPTO[String(code).toUpperCase()].sym] : /^\d/.test(code) ? [code + '.TW', code + '.TWO'] : [code];
   for (const sym of syms) {
@@ -2822,9 +2823,10 @@ async function refreshWlYahoo() {
     const todo = wlAll().filter(c => { const q = wlQuotes[c]; return !(q && q.price != null && !q.approx && q.t && now - q.t < 25000); }).slice(0, 30);
     let k = 0;
     const worker = async () => { while (k < todo.length) { const c = todo[k++]; const r = await fetchYahooQuote(c).catch(() => null);
-      if (r) { wlSpark[c] = r.spark; wlQuotes[c] = { price: r.price, diff: r.prev ? r.price - r.prev : null, chg: r.prev ? (r.price - r.prev) / r.prev * 100 : null, approx: false, t: Date.now(), src: 'yahoo', live: !!r.t && Date.now() / 1000 - r.t < 1800 }; } } };
+      if (r) { wlSpark[c] = r.spark; wlQuotes[c] = { price: r.price, diff: r.prev ? r.price - r.prev : null, chg: r.prev ? (r.price - r.prev) / r.prev * 100 : null, approx: false, t: Date.now(), src: 'yahoo', hi: r.hi, lo: r.lo, d: r.d, live: !!r.t && Date.now() / 1000 - r.t < 1800 }; } } };
     await Promise.all([worker(), worker(), worker()]);
     renderWatchlist();
+    try { DL.checkAll(); } catch {}
   } finally { wlYBusy = false; }
 }
 async function wlRefreshAll() { try { await refreshWatchlistQuotes(); } catch {} await refreshWlYahoo(); }
@@ -2833,7 +2835,8 @@ function wlPushFromBars(id) {
   const pd = priceData; if (!pd || pd.length < 2 || !id) return;
   const l = pd[pd.length - 1], pr = pd[pd.length - 2];
   if (!(l.close > 0) || !(pr.close > 0)) return;
-  wlQuotes[id] = { price: l.close, diff: l.close - pr.close, chg: (l.close - pr.close) / pr.close * 100, approx: false, t: Date.now() };
+  wlQuotes[id] = { price: l.close, diff: l.close - pr.close, chg: (l.close - pr.close) / pr.close * 100, approx: false, t: Date.now(),
+    hi: l.max > 0 ? l.max : null, lo: l.min > 0 ? l.min : null, d: /^\d{4}-\d{2}-\d{2}$/.test(l.date) ? l.date : '' };
   renderWatchlist();
 }
 let wlLastPx = {};   // code -> 上次渲染的價格，用來判斷是否需要閃爍提示
@@ -2910,8 +2913,10 @@ function parseWatchQuotes(j) {
       if (a && b) { z = (a + b) / 2; approx = true; }
       else if (wlQuotes[it.c]?.price != null) return;       // 都沒有 → 保留上一筆，不要把報價清掉
     }
-    wlQuotes[it.c] = { price: z, diff: (z != null && y) ? z - y : null, chg: (z != null && y) ? (z - y) / y * 100 : null, approx, t: Date.now() };
+    const dd = /^\d{8}$/.test(it.d || '') ? `${it.d.slice(0,4)}-${it.d.slice(4,6)}-${it.d.slice(6,8)}` : '';
+    wlQuotes[it.c] = { price: z, diff: (z != null && y) ? z - y : null, chg: (z != null && y) ? (z - y) / y * 100 : null, approx, t: Date.now(), hi: num(it.h), lo: num(it.l), d: dd };   // hi/lo＝當日最高／最低（到價提醒用來補抓曾碰線）
   });
+  try { DL.checkAll(); } catch {}   // 報價更新後立刻檢查到價提醒（含回到頁面時補檢查）
 }
 async function refreshWatchlistQuotes() {
   if (wlBusy || !TWSE_WORKER) return;
@@ -7325,15 +7330,20 @@ const DL = (() => {
     window.addEventListener('focus', stop);
     if (!document.hidden && document.hasFocus()) setTimeout(stop, 6000);
   }
-  function notifyAlert(sym, px, v, sd) {
+  function notifyAlert(sym, px, v, sd, hp) {
     let nm = ''; try { nm = nameOf(sym) || ''; } catch {}
-    const msg = `🔔 ${sym} ${nm} 現價 ${fmtPx(px)}，已${sd < 0 ? '漲到' : '跌到'}提醒線 ${fmtPx(v)}`;
+    const beyond = Number.isFinite(px) && (sd < 0 ? px >= v : px <= v);
+    const msg = hp != null && !beyond
+      ? `🔔 ${sym} ${nm} 盤中${sd < 0 ? '最高' : '最低'} ${fmtPx(hp)}，曾${sd < 0 ? '漲到' : '跌到'}提醒線 ${fmtPx(v)}（現價 ${Number.isFinite(px) ? fmtPx(px) : '—'}）`
+      : `🔔 ${sym} ${nm} 現價 ${fmtPx(px)}，已${sd < 0 ? '漲到' : '跌到'}提醒線 ${fmtPx(v)}`;
     toast(msg); beep(); flashTitle('🔔 到價 ' + sym);
     try { if (window.Notification && Notification.permission === 'granted') new Notification('到價提醒', { body: msg }); } catch {}
   }
-  function fireAlert(it, px) {
-    it.al.on = false; it.al.t = Date.now(); save();
-    notifyAlert(S.sym, px, it.p[0].v, it.al.s); renderAlerts();
+  function fireAlert(it, px, hp) {
+    it.al.on = false; it.al.t = Date.now();
+    if (hp != null) { it.al.late = 1; it.al.hp = hp; }   // 靠最高／最低補抓到的（價格已回到線的另一側）
+    save();
+    notifyAlert(S.sym, px, it.p[0].v, it.al.s, hp); renderAlerts();
   }
   // 所有代號的提醒（掃 localStorage；目前這檔用記憶體中的最新狀態）
   function allAlerts() {
@@ -7352,6 +7362,46 @@ const DL = (() => {
     if (sym === S.sym && S.data.length) return S.data[S.data.length - 1].close;
     try { const q = wlQuotes[sym]; return q && q.price > 0 ? q.price : NaN; } catch { return NaN; }
   }
+  // ── 盤中最高／最低：離開頁面、切到別頁、或兩次檢查之間曾經碰線，回來後也能補抓 ──
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  // 目前已知「最新一天」的最高／最低：日K最後一根（目前這檔）與自選報價（證交所／Yahoo）取較新者；同一天則取極值
+  function dayOf(sym) {
+    let a = null, b = null;
+    try {
+      if (sym && sym === currentStockId && priceData && priceData.length) {
+        const x = priceData[priceData.length - 1];
+        if (x && DATE_RE.test(x.date) && x.max > 0 && x.min > 0) a = { d: x.date, hi: x.max, lo: x.min };
+      }
+    } catch {}
+    try {
+      const q = wlQuotes[sym];
+      if (q && DATE_RE.test(q.d || '') && q.hi > 0 && q.lo > 0) b = { d: q.d, hi: q.hi, lo: q.lo };
+    } catch {}
+    if (a && b) return a.d === b.d ? { d: a.d, hi: Math.max(a.hi, b.hi), lo: Math.min(a.lo, b.lo) } : (a.d > b.d ? a : b);
+    return a || b;
+  }
+  // 建立／重設提醒當下的基準：避免「設定之前當天早就碰過線」造成一設定就誤觸發
+  function baseOf(sym) {
+    const o = {}; let cd = '', pre = 0;
+    try { cd = taipeiDateStr(); pre = taipeiMinutes() < 540 ? 1 : 0; } catch {}
+    if (!cd) return o;
+    o.cd = cd; o.pre = pre;
+    const day = dayOf(sym); if (day) { o.d = day.d; o.h0 = day.hi; o.l0 = day.lo; }
+    return o;
+  }
+  // 曾經碰線就回傳碰到的極值（往上穿越回傳最高、往下回傳最低），否則 null
+  //  ‧設定後的新交易日：整天的最高／最低都算
+  //  ‧設定當天：必須創下比設定當下更高（低）的極值才算，確保是設定之後才碰到
+  //  ‧舊提醒（沒有基準資料）不啟用，維持原本只看現價
+  function hlHit(al, v, day) {
+    if (!al || !al.cd || !day) return null;
+    let full = false;
+    if (day.d === al.d) { if (al.h0 == null || al.l0 == null) return null; }
+    else if (day.d > al.cd || (day.d === al.cd && al.pre)) full = true;
+    else return null;
+    if (al.s < 0) return day.hi >= v && (full || day.hi > al.h0) ? day.hi : null;
+    return day.lo <= v && (full || day.lo < al.l0) ? day.lo : null;
+  }
   function mutAlert(sym, id, fn) {
     if (sym === S.sym) { const it = S.items.find(i => i.id === id); if (it) { fn(it); save(); renderProps(); req(); } return; }
     const list = parseList(lsGet(LS_PREFIX + sym, '[]')), it = list.find(i => i.id === id); if (!it) return;
@@ -7363,12 +7413,12 @@ const DL = (() => {
       if (rp.on) return;
       allAlerts().forEach(({ sym, it }) => {
         if (sym === S.sym || !it.al.on) return;
-        const px = priceOf(sym); if (!(px > 0)) return;
-        const v = it.p[0].v;
-        if ((it.al.s < 0 && px >= v) || (it.al.s > 0 && px <= v)) {
-          mutAlert(sym, it.id, x => { x.al.on = false; x.al.t = Date.now(); });
-          notifyAlert(sym, px, v, it.al.s);
-        }
+        const px = priceOf(sym), v = it.p[0].v;
+        const hit = px > 0 && ((it.al.s < 0 && px >= v) || (it.al.s > 0 && px <= v));
+        const hp = hit ? null : hlHit(it.al, v, dayOf(sym));
+        if (!hit && hp == null) return;
+        mutAlert(sym, it.id, x => { x.al.on = false; x.al.t = Date.now(); if (hp != null) { x.al.late = 1; x.al.hp = hp; } });
+        notifyAlert(sym, px, v, it.al.s, hp);
       });
       renderAlerts();
     } catch {}
@@ -7380,13 +7430,13 @@ const DL = (() => {
       const box = $('rpAlerts'); if (!box || !box.classList.contains('on')) return;
       list.sort((a, b) => (b.it.al.on - a.it.al.on) || a.sym.localeCompare(b.sym));
       const perm = window.Notification ? Notification.permission : 'denied';
-      let h = `<div style="padding:10px 12px;font-size:.72rem;color:var(--muted);line-height:1.6">在圖上選取水平線 → 按「🔔 到價提醒」即可新增。頁面需開著才會檢查；目前這檔看圖表價格（盤中請按 📡 即時），其他檔看自選報價（需在自選清單內）。</div>`;
+      let h = `<div style="padding:10px 12px;font-size:.72rem;color:var(--muted);line-height:1.6">在圖上選取水平線 → 按「🔔 到價提醒」即可新增。頁面需開著才會檢查；目前這檔看圖表價格（盤中請按 📡 即時），其他檔看自選報價（需在自選清單內）。離開或切到別頁後回來，會用當日最高／最低價補檢查期間是否曾碰線。</div>`;
       if (perm !== 'granted') h += `<div style="padding:0 12px 8px"><button class="wl-add-btn" onclick="DL.alPerm()">允許瀏覽器通知</button></div>`;
       if (!list.length) h += `<div style="padding:14px 12px;font-size:.78rem;color:var(--muted);font-style:italic">（還沒有任何提醒）</div>`;
       list.forEach(({ sym, it }) => {
         const px = priceOf(sym), v = it.p[0].v, on = it.al.on;
         let nm = ''; try { nm = nameOf(sym) || ''; } catch {}
-        const st = on ? `<span style="color:var(--gold)">等待中</span>` : `<span style="color:var(--muted2)">✓ 已觸發 ${new Date(it.al.t).toLocaleString('zh-TW', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>`;
+        const st = on ? `<span style="color:var(--gold)">等待中</span>` : `<span style="color:var(--muted2)">✓ 已觸發 ${new Date(it.al.t).toLocaleString('zh-TW', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}${it.al.late && it.al.hp > 0 ? `（盤中曾觸及，${it.al.s < 0 ? '最高' : '最低'} ${fmtPx(it.al.hp)}；時間為偵測時間）` : ''}</span>`;
         const dist = on && px > 0 ? `　距離 ${((v - px) / px * 100 >= 0 ? '+' : '') + ((v - px) / px * 100).toFixed(2)}%` : '';
         h += `<div style="padding:9px 12px;border-top:1px solid var(--border2);font-size:.78rem">` +
           `<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><b style="cursor:pointer" onclick="DL.alGo('${sym}')">${sym} ${nm}</b><span>${it.al.s < 0 ? '漲到' : '跌到'} <b>${fmtPx(v)}</b></span>${st}</div>` +
@@ -7404,10 +7454,13 @@ const DL = (() => {
       if (!S.items.length || !S.data.length) return;
       if (rp.on || (document.getElementById('dateTo') || {}).value) return;   // 回放／回測模式不觸發
       const px = S.data[S.data.length - 1].close; if (!Number.isFinite(px)) return;
+      const day = dayOf(S.sym);
       S.items.forEach(it => {
         if (it.type !== 'hline' || !it.al || !it.al.on) return;
         const v = it.p[0].v;
-        if ((it.al.s < 0 && px >= v) || (it.al.s > 0 && px <= v)) fireAlert(it, px);
+        if ((it.al.s < 0 && px >= v) || (it.al.s > 0 && px <= v)) { fireAlert(it, px); return; }
+        const hp = hlHit(it.al, v, day);
+        if (hp != null) fireAlert(it, px, hp);
       });
     } catch {}
   }
@@ -7450,19 +7503,20 @@ const DL = (() => {
       S.items = []; S.sel = null; S.op = null; save(); refreshUI(); req();
     },
     renderAlerts,
+    checkAll() { checkAlerts(); checkOthers(); },
     alGo(sym) { try { loadFromWatchlist(sym); } catch {} },
     alPerm() { try { Notification.requestPermission().then(renderAlerts); } catch {} },
     alDel(sym, id) { mutAlert(sym, id, it => { delete it.al; }); renderAlerts(); },
     alRearm(sym, id) {
       const px = priceOf(sym); if (!(px > 0)) { alert('目前沒有這檔的報價，無法重設（請先前往該檔或加入自選）'); return; }
-      mutAlert(sym, id, it => { it.al = { on: true, s: px < it.p[0].v ? -1 : 1 }; }); renderAlerts();
+      mutAlert(sym, id, it => { it.al = Object.assign({ on: true, s: px < it.p[0].v ? -1 : 1 }, baseOf(sym)); }); renderAlerts();
     },
     toggleAlert() {
       const it = S.items.find(i => i.id === S.sel && i.type === 'hline'); if (!it) return;
       if (it.al && it.al.on) { it.al.on = false; delete it.al; save(); renderProps(); req(); renderAlerts(); return; }
       const px = S.data.length ? S.data[S.data.length - 1].close : NaN;
       if (!Number.isFinite(px)) return;
-      it.al = { on: true, s: px < it.p[0].v ? -1 : 1 };
+      it.al = Object.assign({ on: true, s: px < it.p[0].v ? -1 : 1 }, baseOf(S.sym));
       try { if (window.Notification && Notification.permission === 'default') Notification.requestPermission(); } catch {}
       toast(`已設定：${S.sym} ${it.al.s < 0 ? '漲到' : '跌到'} ${fmtPx(it.p[0].v)} 時提醒（頁面需開著；盤中請按 📡 即時）`);
       save(); renderProps(); req(); renderAlerts();
