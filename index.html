@@ -2542,12 +2542,12 @@ function wlBindGroupBar() {
     if (_wlDragCode) { const code = _wlDragCode; _wlDragCode = null; wlMoveTo(code, gid, e.ctrlKey || e.altKey || e.metaKey); }
   });
 }
-function renderWatchlist() {
+function _renderWatchlistNow() {
   const items = document.getElementById('wlItems');
   if (!items) return;
   const f2 = v => Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const sg = v => v > 0 ? '+' : v < 0 ? '\u2212' : '';
-  items.innerHTML = watchlist.length ? watchlist.map(code => {
+  const _wlHtml = watchlist.length ? watchlist.map(code => {
     const qp = wlQuoteParts(code);
     const up = qp.pct != null ? qp.pct > 0 : qp.diff > 0, dn = qp.pct != null ? qp.pct < 0 : qp.diff < 0;
     const color = up ? 'var(--up)' : dn ? 'var(--green)' : 'var(--muted2)';
@@ -2570,12 +2570,67 @@ function renderWatchlist() {
       <span class="wlx-tools" onclick="event.stopPropagation()">${wlGroups.length > 1 ? `<span class="wl-mv" onclick="wlOpenMenu(event,'${code}')" title="放進／移出其他清單">⇄</span>` : ''}<span class="wl-flag${stopOf(code) ? ' on' : ''}" onclick="editStop(event,'${code}')" title="${escHtml(stopTip(code))}">⚑</span><span class="wl-del" onclick="removeFromWatchlist(event,'${code}')" title="移除">✕</span></span>
     </div>`;
   }).join('') : '<span id="wlEmpty" style="font-size:.72rem;color:var(--muted);font-style:italic;">（在圖表工具列按「＋自選」加入目前代號，列可拖曳排序）</span>';
+  // 內容沒變就不重建 DOM（重建會讓正在進行的滾輪／慣性捲動中斷，造成往上拉到一半停住）
+  if (items.__wlHtml !== _wlHtml) {
+    items.innerHTML = _wlHtml;
+    items.__wlHtml = _wlHtml;
+    initWatchlistDrag();
+  }
   renderWlGroups();
-  initWatchlistDrag();
   renderWlAlertSum();
   renderTodo();
 }
 
+// ── 捲動中不重建自選列：捲動停止後才補畫，避免打斷滾輪／觸控慣性捲動 ──
+var _wlLastScroll = 0, _wlRenderTimer = null;
+(function () {
+  const mark = () => { _wlLastScroll = Date.now(); };
+  const hook = () => {
+    const pane = document.getElementById('rpWatch');
+    if (!pane) return;
+    pane.addEventListener('wheel', mark, { passive: true });
+    pane.addEventListener('scroll', mark, { passive: true });
+    pane.addEventListener('touchmove', mark, { passive: true });
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', hook); else hook();
+})();
+function renderWatchlist() {
+  const idle = Date.now() - _wlLastScroll;
+  if (idle < 250) {   // 正在捲動：延後到停下來
+    clearTimeout(_wlRenderTimer);
+    _wlRenderTimer = setTimeout(renderWatchlist, 260 - idle);
+    return;
+  }
+  _renderWatchlistNow();
+}
+
+// 拖曳時的邊緣自動捲動：瀏覽器內建的會被 sticky 表頭擋住，所以自己算（表頭下緣／窗格底部 ~56px 內就捲）
+var _wlAutoVy = 0, _wlAutoRaf = 0;
+function _wlAutoTick() {
+  _wlAutoRaf = 0;
+  if (!_wlDragCode || !_wlAutoVy) return;
+  const pane = document.getElementById('rpWatch');
+  if (pane && pane.scrollHeight > pane.clientHeight + 1) pane.scrollTop += _wlAutoVy;
+  else window.scrollBy(0, _wlAutoVy);
+  _wlAutoRaf = requestAnimationFrame(_wlAutoTick);
+}
+document.addEventListener('dragover', e => {
+  if (!_wlDragCode) return;
+  const pane = document.getElementById('rpWatch');
+  if (!pane) return;
+  const r = pane.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right) { _wlAutoVy = 0; return; }
+  const head = pane.querySelector('.wl-head');
+  const headBottom = (head && getComputedStyle(head).position === 'sticky') ? head.getBoundingClientRect().bottom : r.top;
+  const Z = 56, MAX = 22;
+  let vy = 0;
+  if (e.clientY < headBottom + Z) vy = -Math.min(MAX, 4 + (headBottom + Z - e.clientY) / Z * MAX);   // 在表頭上也算（往上拉過頭 → 全速）
+  else if (e.clientY > r.bottom - Z) vy = Math.min(MAX, 4 + (e.clientY - (r.bottom - Z)) / Z * MAX);
+  _wlAutoVy = vy;
+  if (vy) { e.preventDefault(); if (!_wlAutoRaf) _wlAutoRaf = requestAnimationFrame(_wlAutoTick); }
+});
+document.addEventListener('dragend', () => { _wlAutoVy = 0; });
+document.addEventListener('drop', () => { _wlAutoVy = 0; });
 // ── 追蹤清單拖曳排序（滑鼠拖拉調整順序）──
 let _wlDragCode = null;
 function initWatchlistDrag() {
