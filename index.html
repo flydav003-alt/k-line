@@ -2860,9 +2860,9 @@ async function wlRefreshAll() { try { await refreshWatchlistQuotes(); } catch {}
 // 主圖目前這檔的即時價，同步到自選那一列（與上方摘要列一致）
 function wlPushFromBars(id) {
   const pd = priceData; if (!pd || pd.length < 2 || !id) return;
-  const l = pd[pd.length - 1], pr = pd[pd.length - 2];
-  if (!(l.close > 0) || !(pr.close > 0)) return;
-  wlQuotes[id] = { price: l.close, diff: l.close - pr.close, chg: (l.close - pr.close) / pr.close * 100, approx: false, t: Date.now(),
+  const l = pd[pd.length - 1], prC = prevCloseOf(pd);
+  if (!(l.close > 0) || !(prC > 0)) return;
+  wlQuotes[id] = { price: l.close, diff: l.close - prC, chg: (l.close - prC) / prC * 100, approx: false, t: Date.now(),
     hi: l.max > 0 ? l.max : null, lo: l.min > 0 ? l.min : null, d: /^\d{4}-\d{2}-\d{2}$/.test(l.date) ? l.date : '' };
   renderWatchlist();
 }
@@ -3402,7 +3402,7 @@ async function applyLiveBar(pd, stockId) {
   if (sameDay && !open) return { status: 'final-exists', bar };   // 收盤後 FinMind 已有當日定稿，不覆蓋
   const prevDay = sameDay ? pd[pd.length - 2] : last;
   if (!mergeLiveBar(pd, bar)) return { status: 'stale', bar };
-  liveMeta = { source: bar.source, time: bar.time || taipeiTimeStr() };
+  liveMeta = { source: bar.source, time: bar.time || taipeiTimeStr(), date: bar.date, prevClose: bar.prevClose > 0 ? bar.prevClose : null };
   if (open && prevDay && stockId !== 'TWII') {
     const todayVol   = bar.Trading_Volume;
     const prevDayVol = prevDay.Trading_Volume || 0;
@@ -3593,6 +3593,83 @@ async function finmindPriceRaw(stockId, token, startDate, endDate) {
   return (j.data || []).map(pxSlim);
 }
 async function fetchPrice(stockId, token, customFrom = '', customTo = '') {
+  const bars = await fetchPriceCore(stockId, token, customFrom, customTo);
+  return await healBars(stockId, bars, customTo);
+}
+
+// ── K 線缺漏偵測與補洞 ─────────────────────────────────────────────
+// 成因：FinMind 額度用盡／逾時時，增量更新會沿用舊快取；之後即時 K 棒直接接在舊資料後面，
+// 中間缺的交易日沒人檢查，單日漲跌幅就會出現 -20% 這種不可能的數字（台股漲跌幅上限 10%）。
+// 做法：①偵測（單日超過漲跌停、相隔過久、最後一根落後太多）②用 Yahoo 日線把缺的日子補回來並寫回快取。
+const gapNotes = {};                    // 各代號最近一次補洞／仍缺漏的提示文字（analyzeTW 會顯示）
+const _healTried = {};
+const _dayDiff = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
+function findBarGaps(bars, stockId, skipTail) {
+  const gaps = [];
+  if (!bars || bars.length < 2) return gaps;
+  const lim = /^\d{4,6}[LR]$/.test(stockId) ? 0.205 : 0.105;   // 一般 ±10%；槓桿／反向 ETF ±20%
+  for (let i = Math.max(1, bars.length - 400); i < bars.length; i++) {
+    const a = bars[i - 1], b = bars[i];
+    const dd = _dayDiff(a.date, b.date), jump = Math.abs(b.close / a.close - 1);
+    if (dd > 12 || jump > lim) gaps.push({ from: a.date, to: b.date, why: dd > 12 ? `${a.date}→${b.date} 相隔 ${dd} 天` : `${b.date} 單日 ${(jump * 100).toFixed(1)}%` });
+  }
+  if (!skipTail) {
+    const last = bars[bars.length - 1], exp = expectedLastTradingDate();
+    if (_dayDiff(last.date, exp) > 6) gaps.push({ from: last.date, to: exp, tail: true, why: `最後一根 ${last.date} 落後最近交易日 ${exp}` });
+  }
+  return gaps;
+}
+async function fetchYahooDaily(stockId, rng) {
+  const one = async (suffix, node) => {
+    const d = await tryYahooUrl(`https://${node}.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(stockId + suffix)}?interval=1d&range=${rng}&includePrePost=false`);
+    if (!d || d.length < 5) throw new Error('empty');
+    return d;
+  };
+  for (const node of ['query1', 'query2']) {
+    try { return await Promise.any(['.TW', '.TWO'].map(s => one(s, node))); } catch {}
+  }
+  return null;
+}
+async function healBars(stockId, bars, customTo) {
+  try {
+    if (!bars || bars.length < 20 || !/^\d{4,6}[A-Z]?$/.test(stockId)) return bars;
+    const gaps = findBarGaps(cleanBars(bars), stockId, !!customTo);
+    if (!gaps.length) { gapNotes[stockId] = ''; return bars; }
+    const why = gaps.slice(0, 3).map(g => g.why).join('；');
+    if (_healTried[stockId] && Date.now() - _healTried[stockId] < 30 * 60 * 1000) return bars;   // 剛試過：沿用上次結果，不重複打 Yahoo
+    _healTried[stockId] = Date.now();
+    const today = taipeiDateStr();
+    const age = _dayDiff(gaps[0].from, today);
+    let y = await fetchYahooDaily(stockId, age < 150 ? '1y' : age < 700 ? '5y' : '10y');
+    if (!y) { gapNotes[stockId] = `⚠ ${stockId} K 線疑似缺漏（${why}），Yahoo 補洞失敗，漲跌幅可能失真`; return bars; }
+    const upper = customTo ? _addDays(customTo, 1) : today;          // 今天這根由 FinMind／即時行情負責，不從 Yahoo 補
+    y = y.map(pxSlim).filter(r => r.date < upper && r.Trading_Volume > 0 && [r.open, r.max, r.min, r.close].every(v => v > 0));
+    const have = new Map(bars.map(b => [b.date, b]));
+    let cmp = 0, bad = 0;                                           // 交叉驗證：重疊日期收盤價要對得上，否則不信 Yahoo（可能是還原價）
+    y.forEach(r => { const o = have.get(r.date); if (o && o.close > 0) { cmp++; if (Math.abs(r.close / o.close - 1) > 0.005) bad++; } });
+    if (cmp < 5 || bad > cmp * 0.1) { gapNotes[stockId] = `⚠ ${stockId} K 線疑似缺漏（${why}），Yahoo 價格對不上，未補`; return bars; }
+    const add = y.filter(r => !have.has(r.date) && gaps.some(g => r.date > g.from && (g.tail || r.date < g.to)));
+    if (!add.length) { gapNotes[stockId] = ''; console.info(`[補K] ${stockId} ${why}：Yahoo 無可補交易日（多半是真實跳空／停牌）`); return bars; }
+    add.forEach(r => { r.y = 1; });                                   // 標記來源，之後 FinMind 增量更新會直接覆蓋
+    const merged = [...bars, ...add].sort((a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+    console.warn(`[補K] ${stockId} 補回 ${add.length} 根缺漏K棒：${why}`);
+    gapNotes[stockId] = `✓ ${stockId} 偵測到 K 線缺漏（${why}），已用 Yahoo 補回 ${add.length} 根`;
+    if (!customTo) {
+      const c = await idbGet('px:' + stockId);
+      if (c && Array.isArray(c.bars)) idbSet('px:' + stockId, { bars: merged, fullAt: c.fullAt });
+    }
+    return merged;
+  } catch (e) { console.warn('[補K失敗]', e && e.message); return bars; }
+}
+
+// 前一日收盤：即時 K 棒帶有證交所「昨收」時優先用它（不受缺K影響），否則用前一根 K 棒
+function prevCloseOf(pd) {
+  const last = pd[pd.length - 1], prev = pd[pd.length - 2];
+  if (liveMeta && liveMeta.prevClose > 0 && last && liveMeta.date === last.date) return liveMeta.prevClose;
+  return prev ? prev.close : NaN;
+}
+
+async function fetchPriceCore(stockId, token, customFrom = '', customTo = '') {
   const key = 'px:' + stockId;
   const c = await idbGet(key);
   const usable = c && Array.isArray(c.bars) && c.bars.length > 250 && (Date.now() - c.fullAt) < 30 * 864e5;
@@ -3950,6 +4027,7 @@ async function analyzeTW(stockId) {
     currentStockId = stockId;
     addToRecent(stockId);
     clearStatus();
+    const gn = gapNotes[stockId]; if (gn) { setStatus(gn, gn.startsWith('✓') ? 'success' : 'error'); setTimeout(() => clearStatus(), 9000); }
     renderMeta(stockId, sn || nameOf(stockId), 'TW');
     twiiData = [];
     redraw();
@@ -4024,9 +4102,9 @@ function renderMeta(stockId, stockName, market) {
   market = market || currentMarket;
   if (market === 'US') setSecSummary('secChip','');
   const last = priceData[priceData.length-1];
-  const prev = priceData[priceData.length-2];
-  const chg  = last.close - prev.close;
-  const pct  = (chg/prev.close*100).toFixed(2);
+  const prevClose = prevCloseOf(priceData);
+  const chg  = last.close - prevClose;
+  const pct  = (chg/prevClose*100).toFixed(2);
   const up   = chg >= 0;
   const bar  = document.getElementById('metaBar');
 
