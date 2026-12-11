@@ -7785,15 +7785,7 @@ window.addEventListener('load', () => {
   }, 200);
 });
 
-// 自動從 URL 參數載入股票代號
-(function() {
-  const params = new URLSearchParams(location.search);
-  const stockParam = params.get('stock');
-  if (stockParam) {
-    document.getElementById('stockInput').value = stockParam;
-    analyze();
-  }
-})();
+// （URL 參數自動載入已移到整份腳本最後面，避免用到尚未宣告的變數）
 
 function setActivePeriod(p) {
   document.querySelectorAll('.pt:not(.tf)').forEach(t => {
@@ -8578,6 +8570,36 @@ async function wallTick() {
   } finally { wall.busy = false; }
 }
 function wallOnTheme() { if (wall.open) wallRender(); }
+
+// ═══════════════════════════════════════
+//  外部連結自動開圖：?stock=2408（也接受 code / symbol / s / q，或 #2408）
+//  必須放在整份腳本最後，所有 const/let（如 rp、wall）都宣告完才能呼叫 analyze()
+// ═══════════════════════════════════════
+(function autoOpenFromUrl() {
+  let raw = '';
+  try {
+    const params = new URLSearchParams(location.search);
+    for (const k of ['stock', 'code', 'symbol', 's', 'q']) {
+      const v = params.get(k);
+      if (v && v.trim()) { raw = v.trim(); break; }
+    }
+    if (!raw && location.hash.length > 1) raw = decodeURIComponent(location.hash.slice(1)).trim();
+  } catch (e) { console.warn('[URL參數]', e); }
+  raw = raw.slice(0, 20);                       // 長度上限，避免亂塞
+  if (!raw) return;
+  const go = () => {
+    const inp = document.getElementById('stockInput');
+    if (!inp) return;
+    inp.value = raw;
+    try { if (typeof wall !== 'undefined' && wall.open && typeof wallClose === 'function') wallClose(); } catch (e) {}
+    Promise.resolve(analyze()).catch(e => {
+      console.error('[URL自動分析失敗]', e);
+      try { setStatus('自動分析失敗，請按「分析」重試', 'error'); } catch (_) {}
+    });
+  };
+  if (document.readyState === 'complete') setTimeout(go, 0);
+  else window.addEventListener('load', () => setTimeout(go, 50));
+})();
 </script>
 <div id="wallWrap">
   <div class="wk-bar">
